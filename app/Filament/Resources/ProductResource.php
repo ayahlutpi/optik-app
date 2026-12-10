@@ -38,7 +38,7 @@ class ProductResource extends Resource
                             ->maxLength(150),
                         Forms\Components\Select::make('category_id')
                             ->label('Kategori')
-                            ->relationship('category', 'name') // Mengambil dari tabel kategori
+                            ->relationship('category', 'name')
                             ->searchable()
                             ->preload()
                             ->required(),
@@ -51,8 +51,16 @@ class ProductResource extends Resource
                             ->required(),
                         Forms\Components\Select::make('base_unit_id')
                             ->label('Satuan Dasar')
-                            ->relationship('unit', 'name') // Mengambil dari tabel unit
+                            ->relationship('unit', 'name')
                             ->required(),
+                        
+                        // TOMBOL GESER DENGAN WARNA KONTRAS TINGGI
+                        Forms\Components\Toggle::make('requires_prescription')
+                            ->label('Butuh Input Resep Lensa?')
+                            ->helperText('Nyalakan (Hijau) jika produk ini memerlukan ukuran mata (Sph/Cyl/Axis).')
+                            ->onColor('success') // Hijau saat aktif
+                            ->offColor('danger') // Merah saat mati
+                            ->default(false),
                     ])->columns(2),
 
                 Forms\Components\Section::make('Harga & Stok')
@@ -76,13 +84,19 @@ class ProductResource extends Resource
                             ->label('Minimal Stok')
                             ->numeric()
                             ->default(0),
+                        
+                        // STATUS AKTIF JUGA KITA BERI WARNA YANG SAMA
                         Forms\Components\Toggle::make('is_active')
-                            ->label('Status Aktif')
+                            ->label('Status Produk')
+                            ->helperText('Nyalakan (Hijau) jika produk siap dijual.')
+                            ->onColor('success')
+                            ->offColor('danger')
                             ->default(true),
+                            
                         Forms\Components\Textarea::make('description')
                             ->label('Deskripsi')
                             ->columnSpanFull(),
-                    ])->columns(3),
+                    ])->columns(2),
             ]);
     }
 
@@ -108,6 +122,9 @@ class ProductResource extends Resource
                     ->label('Harga Jual')
                     ->money('IDR', locale: 'id')
                     ->sortable(),
+                Tables\Columns\IconColumn::make('requires_prescription')
+                    ->label('Butuh Resep')
+                    ->boolean(),
                 Tables\Columns\IconColumn::make('is_active')
                     ->label('Aktif')
                     ->boolean(),

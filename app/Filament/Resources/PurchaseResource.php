@@ -13,6 +13,8 @@ use Filament\Forms\Set;
 use Filament\Resources\Resource;
 use Filament\Tables;
 use Filament\Tables\Table;
+use Filament\Tables\Filters\Filter;
+use Illuminate\Database\Eloquent\Builder;
 
 class PurchaseResource extends Resource
 {
@@ -50,11 +52,9 @@ class PurchaseResource extends Resource
                             ->relationship(
                                 name: 'purchaseOrder', 
                                 titleAttribute: 'po_no', 
-                                // Hanya tampilkan PO yang belum selesai (draft / ordered)
                                 modifyQueryUsing: fn ($query) => $query->whereIn('status', ['draft', 'ordered'])
                             )
                             ->searchable()
-                            ->preload()
                             ->live()
                             ->afterStateUpdated(function (Set $set, Get $get, $state) {
                                 if ($state) {
@@ -65,16 +65,16 @@ class PurchaseResource extends Resource
                                         $grandTotal = 0;
                                         
                                         foreach ($po->items as $item) {
-                                            // Hitung sisa outstanding (Qty Pesan - Qty Diterima)
-                                            $outstandingQty = $item->qty - $item->qty_received;
+                                            $received = (float) ($item->qty_received ?? 0);
+                                            $ordered = (float) $item->qty;
+                                            $outstandingQty = $ordered - $received;
                                             
-                                            // Hanya masukkan ke form jika masih ada sisa
                                             if ($outstandingQty > 0) {
                                                 $lineTotal = $outstandingQty * $item->unit_cost;
                                                 
                                                 $items[] = [
                                                     'product_id' => $item->product_id,
-                                                    'qty' => $outstandingQty, // Qty otomatis terisi sisa
+                                                    'qty' => $outstandingQty,
                                                     'unit_cost' => $item->unit_cost,
                                                     'total_cost' => $lineTotal,
                                                 ];
@@ -107,6 +107,7 @@ class PurchaseResource extends Resource
                                     ->label('Qty Masuk')
                                     ->numeric()
                                     ->required()
+                                    ->minValue(0.01) // MENCEGAH QTY MINUS/NOL
                                     ->live(onBlur: true)
                                     ->afterStateUpdated(function (Set $set, Get $get) {
                                         $set('total_cost', (float)$get('qty') * (float)$get('unit_cost'));
@@ -116,6 +117,7 @@ class PurchaseResource extends Resource
                                     ->numeric()
                                     ->prefix('Rp')
                                     ->required()
+                                    ->minValue(0) // MENCEGAH HARGA MINUS
                                     ->live(onBlur: true)
                                     ->afterStateUpdated(function (Set $set, Get $get) {
                                         $set('total_cost', (float)$get('qty') * (float)$get('unit_cost'));
@@ -150,9 +152,21 @@ class PurchaseResource extends Resource
         return $table
             ->columns([
                 Tables\Columns\TextColumn::make('purchase_no')->label('No. Faktur')->searchable(),
-                Tables\Columns\TextColumn::make('purchase_date')->label('Tanggal')->date(),
+                Tables\Columns\TextColumn::make('purchase_date')->label('Tanggal')->date()->sortable(),
                 Tables\Columns\TextColumn::make('supplier_name')->label('Supplier'),
                 Tables\Columns\TextColumn::make('total_amount')->label('Total')->money('IDR', locale: 'id'),
+            ])
+            ->filters([
+                Filter::make('date_range')
+                    ->form([
+                        Forms\Components\DatePicker::make('from')->label('Dari Tanggal'),
+                        Forms\Components\DatePicker::make('until')->label('Sampai Tanggal'),
+                    ])
+                    ->query(function (Builder $query, array $data): Builder {
+                        return $query
+                            ->when($data['from'], fn (Builder $query, $date): Builder => $query->whereDate('purchase_date', '>=', $date))
+                            ->when($data['until'], fn (Builder $query, $date): Builder => $query->whereDate('purchase_date', '<=', $date));
+                    }),
             ])
             ->defaultSort('purchase_date', 'desc');
     }

@@ -3,17 +3,21 @@
 namespace App\Filament\Resources\JournalResource\Pages;
 
 use App\Filament\Resources\JournalResource;
-use Filament\Actions;
 use Filament\Resources\Pages\EditRecord;
+use Filament\Notifications\Notification;
 
 class EditJournal extends EditRecord
 {
     protected static string $resource = JournalResource::class;
 
-    protected function getHeaderActions(): array
+    // Satpam: Blokir akses edit jika bukan jurnal manual
+    protected function authorizeAccess(): void
     {
-        return [
-            Actions\DeleteAction::make(),
-        ];
+        abort_unless(static::getResource()::canEdit($this->getRecord()), 403);
+    }
+
+    protected function getRedirectUrl(): string
+    {
+        return $this->getResource()::getUrl('index');
     }
 }

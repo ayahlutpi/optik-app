@@ -9,10 +9,12 @@ class ListSettings extends ListRecords
 {
     protected static string $resource = SettingResource::class;
 
-    // Fungsi ini akan otomatis me-redirect (mengalihkan) Anda ke form edit
     public function mount(): void
     {
+        // Otomatis arahkan ke halaman Edit data pertama
         $setting = \App\Models\Setting::first();
-        $this->redirect(SettingResource::getUrl('edit', ['record' => $setting->id]));
+        if ($setting) {
+            $this->redirect(SettingResource::getUrl('edit', ['record' => $setting->id]));
+        }
     }
 }

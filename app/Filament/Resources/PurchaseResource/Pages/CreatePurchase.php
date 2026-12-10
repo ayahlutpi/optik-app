@@ -7,22 +7,31 @@ use Filament\Resources\Pages\CreateRecord;
 use App\Models\Journal;
 use App\Models\StockBalance;
 use App\Models\StockMovement;
+use App\Models\Account;
+use App\Models\PurchaseOrder;
 use Illuminate\Support\Facades\DB;
 
 class CreatePurchase extends CreateRecord
 {
     protected static string $resource = PurchaseResource::class;
 
+    // 1. Set User (Total diurus oleh Observer)
+    protected function mutateFormDataBeforeCreate(array $data): array
+    {
+        $data['created_by'] = auth()->id();
+        return $data;
+    }
+
+    // 2. Proses setelah pembelian tersimpan
     protected function afterCreate(): void
     {
         $purchase = $this->record;
+        $purchase->load('items'); // Paksa muat data barang
 
-        // Update status PO jika pembelian ini berasal dari PO
-        // Update qty_received dan cek status PO
+        // A. Update qty_received dan cek status PO
         if ($purchase->purchase_order_id) {
-            $po = \App\Models\PurchaseOrder::with('items')->find($purchase->purchase_order_id);
+            $po = PurchaseOrder::with('items')->find($purchase->purchase_order_id);
             if ($po) {
-                // 1. Tambahkan qty yang baru masuk ke qty_received di PO
                 foreach ($purchase->items as $item) {
                     $poItem = $po->items()->where('product_id', $item->product_id)->first();
                     if ($poItem) {
@@ -30,52 +39,54 @@ class CreatePurchase extends CreateRecord
                     }
                 }
 
-                // 2. Cek apakah semua barang sudah diterima penuh
-                // Jika ada barang yang qty_received-nya masih kurang dari qty pesanan, berarti belum selesai (Outstanding)
+                // Cek apakah masih ada barang yang belum diterima penuh
                 $isComplete = $po->items()->whereColumn('qty_received', '<', 'qty')->doesntExist();
 
-                // 3. Ubah status PO
                 if ($isComplete) {
-                    $po->update(['status' => 'received']); // Selesai semua
+                    $po->update(['status' => 'received']);
                 } else {
-                    // Jika belum selesai, biarkan statusnya 'ordered' (atau 'partial' jika Anda punya status itu)
-                    $po->update(['status' => 'ordered']); 
+                    $po->update(['status' => 'ordered']); // Biarkan outstanding
                 }
             }
         }
-                
+
         DB::transaction(function () use ($purchase) {
-            // 1. BUAT JURNAL AKUNTANSI (Debit Persediaan, Kredit Kas)
-            $journal = Journal::create([
-                'journal_no' => 'JV-' . date('YmdHis'),
-                'journal_date' => $purchase->purchase_date,
-                'branch_id' => $purchase->branch_id,
-                'source_type' => 'purchase',
-                'source_id' => $purchase->id,
-                'description' => 'Pembelian Stok ' . $purchase->purchase_no,
-                'total_debit' => $purchase->total_amount,
-                'total_credit' => $purchase->total_amount,
-                'created_by' => auth()->id(),
-            ]);
+            // Ambil grand total terbaru dari database
+            $totalAmount = $purchase->fresh()->total_amount;
 
-            // Debit: Persediaan Barang (Asumsi ID 8 = Persediaan Frame)
-            // CATATAN: Sesuaikan angka 8 dengan ID akun Persediaan di database Anda
-            $journal->details()->create([
-                'account_id' => 8, 
-                'debit' => $purchase->total_amount,
-                'credit' => 0,
-                'memo' => 'Penambahan Persediaan dari ' . $purchase->purchase_no
-            ]);
+            // B. BUAT JURNAL AKUNTANSI (Debit Persediaan, Kredit Kas)
+            $inventoryAcc = Account::where('code', '1130')->value('id') ?? 1; 
+            $cashAcc = Account::where('code', '1101')->value('id') ?? 1;
 
-            // Kredit: Kas / Bank (Asumsi ID 3 = Kas Pusat)
-            $journal->details()->create([
-                'account_id' => 3, 
-                'debit' => 0,
-                'credit' => $purchase->total_amount,
-                'memo' => 'Pembayaran Pembelian ' . $purchase->purchase_no
-            ]);
+            if ($totalAmount > 0) {
+                $journal = Journal::create([
+                    'journal_no' => 'JV-' . date('YmdHis'),
+                    'journal_date' => $purchase->purchase_date,
+                    'branch_id' => $purchase->branch_id,
+                    'source_type' => 'purchase',
+                    'source_id' => $purchase->id,
+                    'description' => 'Pembelian Stok ' . $purchase->purchase_no,
+                    'total_debit' => $totalAmount,
+                    'total_credit' => $totalAmount,
+                    'created_by' => auth()->id(),
+                ]);
 
-            // 2. TAMBAH STOK & HITUNG MOVING AVERAGE
+                $journal->details()->create([
+                    'account_id' => $inventoryAcc,
+                    'debit' => $totalAmount,
+                    'credit' => 0,
+                    'memo' => 'Penambahan Persediaan dari ' . $purchase->purchase_no
+                ]);
+
+                $journal->details()->create([
+                    'account_id' => $cashAcc,
+                    'debit' => 0,
+                    'credit' => $totalAmount,
+                    'memo' => 'Pembayaran Pembelian ' . $purchase->purchase_no
+                ]);
+            }
+
+            // C. TAMBAH STOK & HITUNG MOVING AVERAGE
             foreach ($purchase->items as $item) {
                 $balance = StockBalance::firstOrCreate(
                     ['product_id' => $item->product_id, 'branch_id' => $purchase->branch_id],
@@ -87,27 +98,24 @@ class CreatePurchase extends CreateRecord
                 $qty_in = $item->qty;
                 $cost_in = $item->unit_cost;
 
-                // Rumus Moving Average
                 if (($qty_old + $qty_in) > 0) {
                     $new_avg_cost = (($qty_old * $cost_old) + ($qty_in * $cost_in)) / ($qty_old + $qty_in);
                 } else {
                     $new_avg_cost = $cost_in;
                 }
 
-                // Update saldo stok
                 $balance->update([
                     'qty_on_hand' => $qty_old + $qty_in,
                     'avg_cost' => $new_avg_cost
                 ]);
 
-                // Catat pergerakan stok masuk
                 StockMovement::create([
                     'movement_no' => 'SM-' . date('YmdHis') . '-' . $item->product_id,
                     'movement_date' => $purchase->purchase_date,
                     'branch_id' => $purchase->branch_id,
                     'product_id' => $item->product_id,
                     'movement_type' => 'in_purchase',
-                    'qty' => $qty_in, // Nilai positif menandakan masuk
+                    'qty' => $qty_in,
                     'unit_cost' => $cost_in,
                     'source_type' => 'purchase',
                     'source_id' => $purchase->id,
